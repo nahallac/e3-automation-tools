@@ -4,7 +4,8 @@ E3 Device Designation Automation Library
 
 This module provides functionality to automatically update device designations in E3.series 
 projects based on the sheet and grid position of the topmost leftmost pin of the first 
-symbol of each device.
+symbol of each device. If the first symbol is not placed, the lowest-indexed placed symbol
+(in E3's GetSymbolIds order) decides the designation instead.
 
 The designation format is: {device letter code}{sheet}.{grid}
 
@@ -171,35 +172,39 @@ class DeviceDesignationManager:
 
             self.logger.debug(f"Device {device_id}: Found {len(symbol_ids)} symbols: {symbol_ids}")
 
-            # Use the FIRST symbol returned by E3 (this is the "first symbol" according to E3's internal order)
-            first_symbol_id = symbol_ids[0]
-
-            try:
-                self.symbol.SetId(first_symbol_id)
-                result = self.symbol.GetSchemaLocation()
+            # Walk the symbols in E3's order. The first symbol decides the designation when it is
+            # placed; if it is not placed, fall back to the lowest-indexed symbol that is placed.
+            for index, symbol_id in enumerate(symbol_ids):
+                try:
+                    self.symbol.SetId(symbol_id)
+                    result = self.symbol.GetSchemaLocation()
+                except Exception as e:
+                    self.logger.debug(f"Error processing symbol {symbol_id} for device {device_id}: {e}")
+                    continue
 
                 if not result or result == 0:
-                    return None, None, None
+                    continue
+                if not (isinstance(result, tuple) and len(result) >= 4):
+                    continue
 
-                if isinstance(result, tuple) and len(result) >= 4:
-                    sheet_id, x_pos, y_pos, grid_desc = result[:4]
+                sheet_id, x_pos, y_pos, grid_desc = result[:4]
+                if not isinstance(sheet_id, int) or sheet_id <= 0:
+                    # Unplaced symbol: no sheet. Try the next one.
+                    continue
 
-                    if not isinstance(sheet_id, int) or sheet_id <= 0:
-                        return None, None, None
+                # Get sheet assignment
+                self.sheet.SetId(sheet_id)
+                sheet_assignment = self.sheet.GetName()
 
-                    # Get sheet assignment
-                    self.sheet.SetId(sheet_id)
-                    sheet_assignment = self.sheet.GetName()
+                grid_position = self.extract_grid_position(grid_desc)
 
-                    grid_position = self.extract_grid_position(grid_desc)
+                if index == 0:
+                    self.logger.debug(f"Device {device_id}: Using first symbol {symbol_id} at sheet {sheet_assignment}, grid {grid_position}, pos ({x_pos}, {y_pos})")
+                else:
+                    self.logger.debug(f"Device {device_id}: First symbol {symbol_ids[0]} not placed; using symbol {symbol_id} (index {index}) at sheet {sheet_assignment}, grid {grid_position}, pos ({x_pos}, {y_pos})")
+                return sheet_assignment, grid_position, symbol_id
 
-                    self.logger.debug(f"Device {device_id}: Using first symbol {first_symbol_id} at sheet {sheet_assignment}, grid {grid_position}, pos ({x_pos}, {y_pos})")
-                    return sheet_assignment, grid_position, first_symbol_id
-
-            except Exception as e:
-                self.logger.debug(f"Error processing first symbol {first_symbol_id} for device {device_id}: {e}")
-                return None, None, None
-
+            self.logger.debug(f"Device {device_id}: No placed symbols among {symbol_ids}")
             return None, None, None
 
         except Exception as e:
